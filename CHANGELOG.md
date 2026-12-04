@@ -8,6 +8,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [S
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-04
+
 ### Fixed
 
 - **Android: the banner for a push that arrives while the app is in the
