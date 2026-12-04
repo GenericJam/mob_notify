@@ -47,7 +47,13 @@ def handle_info({:push_token, platform, token}, socket) do
   # platform is :ios | :android — store both, send with MobPush.send/3 server-side
 end
 
+# Android only: FCM couldn't provide a token (reasons below)
+def handle_info({:push_token_error, :android, reason}, socket), do: ...
+
 def handle_info({:notification, %{presentation: :tap, title: t, body: b, data: d, source: :push}}, socket), do: ...
+
+# Defining handle_info/2 replaces Mob.Screen's default catch-all, so keep one
+def handle_info(_message, socket), do: {:noreply, socket}
 ```
 
 ### What arrives
@@ -98,6 +104,17 @@ native build time; the app needs no Kotlin of its own:
   mob_wake in any state, when the app has it.
 - **Token refresh**: `{:push_token, :android, token}` to the process that
   called `register_push/1`, or on its next `register_push/1` if none has.
+- **Registration failure**: `{:push_token_error, :android, reason}` to the
+  process that called `register_push/1`, instead of a token. `reason` is a
+  binary: FCM's error code when the failure carries one
+  (`"SERVICE_NOT_AVAILABLE"`, `"AUTHENTICATION_FAILED"`,
+  `"MISSING_INSTANCEID_SERVICE"`, `"TOO_MANY_REGISTRATIONS"`, ...), else the
+  exception's class name or `"firebase_token_fetch_failed"`;
+  `"firebase_token_blank"` when FCM returned no token; `"firebase_unavailable"`
+  when the app has no Firebase configuration (host requirement 1 below).
+  Android only: iOS sends nothing when APNs registration fails (the host
+  AppDelegate logs it). A screen whose `handle_info/2` matches only
+  `{:push_token, ...}` crashes on this message; match it or keep a catch-all.
 - `:foreground` arrivals of local notifications, and taps while nothing is
   registered, need the `NotificationReceiver` and `MainActivity` that mob_new
   0.6.3 generates. Apps generated earlier get no `:foreground` arrival for a

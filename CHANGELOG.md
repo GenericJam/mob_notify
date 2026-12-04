@@ -6,6 +6,27 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [S
 
 ---
 
+## [Unreleased]
+
+### Changed
+
+- **Android: a failed push registration now sends
+  `{:push_token_error, :android, reason}`** to the process that called
+  `MobNotify.register_push/1`; before, it sent nothing. **Behaviour change:**
+  a screen whose own `handle_info/2` matches only `{:push_token, ...}` (as the
+  earlier examples did) has no clause for it and crashes with a
+  `FunctionClauseError` when FCM fails, because defining `handle_info/2`
+  replaces `Mob.Screen`'s catch-all. Match the new message or keep a
+  catch-all clause. `reason` is FCM's error code when the failure carries one
+  (`"SERVICE_NOT_AVAILABLE"`, `"AUTHENTICATION_FAILED"`, ...), else the
+  exception's class name or `"firebase_token_fetch_failed"`;
+  `"firebase_token_blank"` when FCM returns no token, and
+  `"firebase_unavailable"` when the app has no Firebase configuration (this
+  used to fail silently). The reason is also logged with the exception, tag
+  `MobNotify`. iOS is unchanged: it sends no error message.
+- **Android: a blank cached token is skipped.** `register_push/1` fetches a
+  fresh token instead of delivering an empty one.
+
 ## [0.2.1] - 2026-10-09
 
 ### Added
