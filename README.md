@@ -9,7 +9,7 @@ scheduling, cancellation, and push registration; pairs with the server-side
 
 ```elixir
 # mix.exs
-{:mob_notify, "~> 0.1"}
+{:mob_notify, "~> 0.3"}
 
 # mob.exs
 config :mob, :plugins, [:mob_notify]
