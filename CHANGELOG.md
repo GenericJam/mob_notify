@@ -14,8 +14,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [S
   foreground uses the app's notification icon and colour.** It reads the
   `com.google.firebase.messaging.default_notification_icon` and
   `default_notification_color` meta-data the app declares for FCM's own tray
-  notifications, so it matches a push shown in the background. Without that
-  meta-data it keeps the system info icon, as before.
+  notifications, so it matches the app's default FCM icon and colour. Without
+  that meta-data it keeps the system info icon, as before; a colour declared
+  as a literal instead of a resource is left off.
 
 ## [0.3.0] - 2026-12-03
 

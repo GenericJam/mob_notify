@@ -605,7 +605,16 @@ object MobNotifyFcm : Application.ActivityLifecycleCallbacks {
             .setContentText(notif.body ?: "")
             .setContentIntent(contentPi)
             .setAutoCancel(true)
-        meta?.getInt(DEFAULT_COLOR, 0)?.takeIf { it != 0 }?.let { builder.setColor(ctx.getColor(it)) }
+        meta?.getInt(DEFAULT_COLOR, 0)?.takeIf { it != 0 }?.let { id ->
+            // A colour declared as a literal (android:value) instead of a
+            // resource reads as an ARGB number, not an id: leave the colour
+            // off, as Firebase does, rather than crash the push service.
+            try {
+                builder.setColor(ctx.getColor(id))
+            } catch (_: android.content.res.Resources.NotFoundException) {
+                android.util.Log.w("MobNotify", "$DEFAULT_COLOR is not a colour resource")
+            }
+        }
         val banner = builder.build()
         nm.notify(code, banner)
     }
@@ -616,6 +625,7 @@ object MobNotifyFcm : Application.ActivityLifecycleCallbacks {
     private const val DEFAULT_ICON = "com.google.firebase.messaging.default_notification_icon"
     private const val DEFAULT_COLOR = "com.google.firebase.messaging.default_notification_color"
 
+    @Suppress("DEPRECATION")
     private fun appMetaData(ctx: Context): Bundle? =
         try {
             ctx.packageManager
