@@ -3,7 +3,8 @@ defmodule MobNotify.FcmEnvelopeTest do
   # the app into the JSON envelope mob's router decodes. These tests compile the
   # real bridge file on the host JVM, run the envelope builder, and decode its
   # output with mob's own Mob.Notification.decode/1 — the map a screen gets in
-  # {:notification, map}.
+  # {:notification, map}. They also run MobPushTokenOutcome, which decides
+  # whether register_push/1 delivers {:push_token, ...} or {:push_token_error, ...}.
   use ExUnit.Case, async: true
 
   @moduletag :kotlin_host
@@ -49,26 +50,8 @@ defmodule MobNotify.FcmEnvelopeTest do
   # Runs the calls through MobFcmEnvelope and decodes each envelope; a "tap"
   # call's result is %{envelope: decoded | nil, copied_extras: boolean}.
   defp run(ctx, calls) do
-    input = Path.join(ctx.tmp, "calls_#{System.unique_integer([:positive])}.json")
-    File.write!(input, JSON.encode!(calls))
-
-    {output, 0} =
-      System.cmd(
-        ctx.tc.kotlin,
-        [
-          "-cp",
-          Enum.join([ctx.out, ctx.tc.json_jar], ":"),
-          "io.mob.notify.test.MobFcmEnvelopeRunnerKt",
-          input
-        ],
-        stderr_to_stdout: true
-      )
-
-    output
-    |> String.trim()
-    |> String.split("\n")
-    |> List.last()
-    |> JSON.decode!()
+    ctx
+    |> run_main("io.mob.notify.test.MobFcmEnvelopeRunnerKt", calls)
     |> Enum.map(fn
       %{"envelope" => envelope, "copiedExtras" => copied} ->
         %{envelope: decode(envelope), copied_extras: copied}
@@ -77,6 +60,46 @@ defmodule MobNotify.FcmEnvelopeTest do
         decode(envelope)
     end)
   end
+
+  # Runs each register_push scenario through MobPushTokenOutcome; the result is
+  # the BEAM messages the bridge sends for it (via nativeDeliverNotifyPushToken /
+  # nativeDeliverNotifyPushTokenError), whether the error carries the exception
+  # for Log.w, and whether FirebaseMessaging was asked for a token.
+  defp register_push(ctx, scenarios) do
+    for %{"delivered" => delivered, "fetched" => fetched} <-
+          run_main(ctx, "io.mob.notify.test.pushtoken.MobPushTokenOutcomeRunnerKt", scenarios) do
+      messages =
+        Enum.map(delivered, fn
+          %{"token" => token} -> {:push_token, :android, token}
+          %{"error" => reason} -> {:push_token_error, :android, reason}
+        end)
+
+      logs_cause = Enum.any?(delivered, &Map.get(&1, "hasCause", false))
+      %{messages: messages, fetched: fetched, logs_cause: logs_cause}
+    end
+  end
+
+  defp run_main(ctx, main_class, calls) do
+    input = Path.join(ctx.tmp, "calls_#{System.unique_integer([:positive])}.json")
+    File.write!(input, JSON.encode!(calls))
+
+    {output, 0} =
+      System.cmd(
+        ctx.tc.kotlin,
+        ["-cp", Enum.join([ctx.out, ctx.tc.json_jar], ":"), main_class, input],
+        stderr_to_stdout: true
+      )
+
+    output
+    |> String.trim()
+    |> String.split("\n")
+    |> List.last()
+    |> JSON.decode!()
+  end
+
+  defp fetch_ok(token), do: %{successful: true, result: token, exception: nil}
+  defp fetch_failed(exception), do: %{successful: false, result: nil, exception: exception}
+  defp io(message, cause \\ nil), do: %{kind: "io", message: message, cause: cause}
 
   defp decode(nil), do: nil
 
@@ -236,6 +259,97 @@ defmodule MobNotify.FcmEnvelopeTest do
                ])
 
       assert %{title: "T", body: "B", data: %{k: "v"}, presentation: :foreground} = notification
+    end
+  end
+
+  describe "register_push/1 on Android" do
+    test "a token refresh cached while nothing was registered is delivered without a fetch",
+         ctx do
+      assert [%{messages: [{:push_token, :android, "cached-tok"}], fetched: false}] =
+               register_push(ctx, [%{cached: "cached-tok", fetch: fetch_ok("fresh-tok")}])
+    end
+
+    test "with no usable cached token it delivers the token FCM fetches", ctx do
+      results =
+        register_push(ctx, [
+          %{cached: nil, fetch: fetch_ok("fresh-tok")},
+          %{cached: "", fetch: fetch_ok("fresh-tok")},
+          %{cached: "  ", fetch: fetch_ok("fresh-tok")}
+        ])
+
+      for result <- results do
+        assert result == %{
+                 messages: [{:push_token, :android, "fresh-tok"}],
+                 fetched: true,
+                 logs_cause: false
+               }
+      end
+    end
+
+    test "a fetch that succeeds without a token is firebase_token_blank", ctx do
+      results =
+        register_push(ctx, [
+          %{cached: nil, fetch: fetch_ok(nil)},
+          %{cached: nil, fetch: fetch_ok(" ")}
+        ])
+
+      for result <- results do
+        assert result.messages == [{:push_token_error, :android, "firebase_token_blank"}]
+      end
+    end
+
+    test "a failed fetch reports FCM's error code, found through getToken's wrapping", ctx do
+      results =
+        register_push(ctx, [
+          %{cached: nil, fetch: fetch_failed(io("SERVICE_NOT_AVAILABLE"))},
+          %{
+            cached: nil,
+            fetch:
+              fetch_failed(
+                io("java.io.IOException: AUTHENTICATION_FAILED", io("AUTHENTICATION_FAILED"))
+              )
+          },
+          %{
+            cached: nil,
+            fetch:
+              fetch_failed(%{kind: "runtime", message: nil, cause: io("TOO_MANY_REGISTRATIONS")})
+          }
+        ])
+
+      assert Enum.map(results, & &1.messages) == [
+               [{:push_token_error, :android, "SERVICE_NOT_AVAILABLE"}],
+               [{:push_token_error, :android, "AUTHENTICATION_FAILED"}],
+               [{:push_token_error, :android, "TOO_MANY_REGISTRATIONS"}]
+             ]
+
+      assert Enum.all?(results, & &1.logs_cause)
+    end
+
+    test "a failure without an error code reports the class, never the message", ctx do
+      results =
+        register_push(ctx, [
+          %{cached: nil, fetch: fetch_failed(io("token abc123 rejected for user@example.com"))},
+          %{cached: nil, fetch: fetch_failed(%{kind: "runtime", message: nil, cause: nil})},
+          %{cached: nil, fetch: fetch_failed(%{kind: "anonymous", message: "nope", cause: nil})},
+          %{cached: nil, fetch: fetch_failed(nil)}
+        ])
+
+      assert Enum.map(results, & &1.messages) == [
+               [{:push_token_error, :android, "IOException"}],
+               [{:push_token_error, :android, "RuntimeException"}],
+               [{:push_token_error, :android, "firebase_token_fetch_failed"}],
+               [{:push_token_error, :android, "firebase_token_fetch_failed"}]
+             ]
+    end
+
+    test "an app without Firebase configured gets firebase_unavailable", ctx do
+      assert [
+               %{
+                 messages: [{:push_token_error, :android, "firebase_unavailable"}],
+                 fetched: true,
+                 logs_cause: true
+               }
+             ] = register_push(ctx, [%{cached: nil, fetch: "unconfigured"}])
     end
   end
 

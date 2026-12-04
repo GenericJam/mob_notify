@@ -163,8 +163,9 @@ defmodule MobNotifyTest do
   end
 
   describe "android push-token registration delivery" do
-    # Firebase APIs and JNI are unavailable to host-side ExUnit, so pin the
-    # plugin-owned Kotlin/Zig contract that the native host build compiles.
+    # Which message register_push delivers (token or error reason) is tested on
+    # the host JVM in test/mob_fcm_envelope_test.exs. JNI is not, so pin the
+    # plugin-owned Kotlin/Zig seam the native host build links.
     setup do
       {:ok, manifest} = Manifest.load(@plugin_dir)
 
@@ -174,28 +175,16 @@ defmodule MobNotifyTest do
       }
     end
 
-    test "uses a plugin-owned error thunk with no host-package reference", %{kotlin: kotlin} do
+    test "the error extern is the plugin's own zig thunk, not a host-package class",
+         %{kotlin: kotlin, zig: zig} do
       assert kotlin =~
-               "external fun nativeDeliverNotifyPushTokenError(pid: Long, reason: String)"
+               "@JvmStatic external fun nativeDeliverNotifyPushTokenError(pid: Long, reason: String)"
 
-      assert kotlin =~ "nativeDeliverNotifyPushTokenError(pid, reason)"
+      assert zig =~
+               "export fn Java_io_mob_notify_MobNotifyBridge_nativeDeliverNotifyPushTokenError("
+
       refute kotlin =~ "com.example."
       refute kotlin =~ "MobBridge.nativeDeliverAtom3"
-    end
-
-    test "delivers valid cached tokens and reports blank cached tokens", %{kotlin: kotlin} do
-      assert kotlin =~ "if (cached.isNotBlank())"
-      assert kotlin =~ "nativeDeliverNotifyPushToken(pid, cached)"
-      assert kotlin =~ ~s|deliverPushTokenError(pid, "cached_token_blank")|
-    end
-
-    test "delivers valid Firebase tokens and reports blank or failed fetches", %{kotlin: kotlin} do
-      assert kotlin =~ "if (!token.isNullOrBlank())"
-      assert kotlin =~ "nativeDeliverNotifyPushToken(pid, token)"
-      assert kotlin =~ ~s|deliverPushTokenError(pid, "firebase_token_blank")|
-      assert kotlin =~ "task.exception?.javaClass?.simpleName"
-      assert kotlin =~ ~s("firebase_token_fetch_failed")
-      assert kotlin =~ "deliverPushTokenError(pid, reason)"
     end
 
     test "the JNI error thunk sends the exact three-element BEAM message", %{zig: zig} do

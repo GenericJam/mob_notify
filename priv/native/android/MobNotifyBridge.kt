@@ -26,10 +26,11 @@
 // (which has an Activity) and the boot receiver (which has only a Context)
 // arm identically — every helper takes a Context.
 //
-// SINGLE-FILE LAYOUT: MobNotifySchedules, MobNotifyBootReceiver, MobNotifyFcm,
-// MobFcmEnvelope and MobFirebaseService are declared in THIS file rather than
-// separate .kt files because mob_dev copies exactly the one `android.bridge_kt`
-// path into the host Kotlin sourceSet (and the plugin signer only signs that
+// SINGLE-FILE LAYOUT: MobPushTokenOutcome, MobNotifySchedules,
+// MobNotifyBootReceiver, MobNotifyFcm, MobFcmEnvelope and MobFirebaseService
+// are declared in THIS file rather than separate .kt files because mob_dev
+// copies exactly the one `android.bridge_kt` path into the host Kotlin
+// sourceSet (and the plugin signer only signs that
 // one path) — sibling files wouldn't be compiled or signed. Kotlin allows
 // multiple top-level declarations per file, so they all ship together under
 // the declared bridge_kt; the plugin manifest's
@@ -49,6 +50,7 @@ import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import androidx.core.app.OnNewIntentProvider
+import com.google.android.gms.tasks.Task
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
 import io.mob.plugin.MobNotifyHub
@@ -70,8 +72,10 @@ object MobNotifyBridge : io.mob.plugin.MobActivityAware {
     // mob_deliver_notification (the :mob_screen router decodes it, or keeps it
     // until the router is up). pid is MobNotifyHub.notifyPid; 0 = none.
     @JvmStatic external fun nativeDeliverNotification(pid: Long, json: String)
-    // {:push_token_error, :android, reason} — registration failures belong to
-    // this plugin-owned JNI seam so the bridge never depends on a host package.
+
+    // {:push_token_error, :android, reason} — register_push's failure, see
+    // MobPushTokenOutcome. Plugin-owned like nativeDeliverNotifyPushToken, so
+    // the bridge never depends on a host package.
     @JvmStatic external fun nativeDeliverNotifyPushTokenError(pid: Long, reason: String)
 
     @JvmStatic fun register() = nativeRegister()
@@ -80,11 +84,6 @@ object MobNotifyBridge : io.mob.plugin.MobActivityAware {
         activityRef = WeakReference(activity)
         MobNotifyFcm.attach(activity.application)
         MobNotifyFcm.watchNewIntents(activity)
-    }
-
-    private fun deliverPushTokenError(pid: Long, reason: String) {
-        android.util.Log.w("MobNotify", "Push token fetch failed: $reason")
-        nativeDeliverNotifyPushTokenError(pid, reason)
     }
 
     // Parse the opts JSON and delegate to MobNotifySchedules.schedule, which
@@ -138,33 +137,81 @@ object MobNotifyBridge : io.mob.plugin.MobActivityAware {
 
     // Registers the delivery target (the hub pid the host delivery paths key
     // on) and resolves the FCM token: a refresh that arrived while no screen
-    // was registered is drained first; otherwise fetch fresh.
+    // was registered is drained first; otherwise fetch fresh. Exactly one of
+    // {:push_token, ...} / {:push_token_error, ...} follows (MobPushTokenOutcome).
     @JvmStatic
     fun notify_register_push(pid: Long) {
         MobNotifyHub.notifyPid = pid
-        MobNotifyHub.pendingToken?.let { cached ->
-            MobNotifyHub.pendingToken = null
-            if (cached.isNotBlank()) {
-                nativeDeliverNotifyPushToken(pid, cached)
-            } else {
-                deliverPushTokenError(pid, "cached_token_blank")
-            }
-            return
-        }
-        com.google.firebase.messaging.FirebaseMessaging.getInstance().token
-            .addOnCompleteListener { task ->
-                if (task.isSuccessful) {
-                    val token = task.result
-                    if (!token.isNullOrBlank()) {
-                        nativeDeliverNotifyPushToken(pid, token)
-                    } else {
-                        deliverPushTokenError(pid, "firebase_token_blank")
-                    }
-                } else {
-                    val reason = task.exception?.javaClass?.simpleName ?: "firebase_token_fetch_failed"
-                    deliverPushTokenError(pid, reason)
+        val cached = MobNotifyHub.pendingToken
+        MobNotifyHub.pendingToken = null
+        MobPushTokenOutcome.resolve(
+            cached,
+            { com.google.firebase.messaging.FirebaseMessaging.getInstance().token },
+        ) { outcome ->
+            when (outcome) {
+                is MobPushTokenOutcome.Token -> nativeDeliverNotifyPushToken(pid, outcome.token)
+                is MobPushTokenOutcome.Error -> {
+                    // The reason and the exception only, never a token.
+                    android.util.Log.w("MobNotify", "Push token fetch failed: ${outcome.reason}", outcome.cause)
+                    nativeDeliverNotifyPushTokenError(pid, outcome.reason)
                 }
             }
+        }
+    }
+}
+
+// What register_push delivers: a token, or the reason there is none. Pure
+// (the Kotlin stdlib and the Task interface only), so test/kotlin runs it on
+// the host JVM with a fake Task.
+object MobPushTokenOutcome {
+    sealed class Outcome
+    data class Token(val token: String) : Outcome()
+    data class Error(val reason: String, val cause: Throwable? = null) : Outcome()
+
+    const val UNAVAILABLE = "firebase_unavailable"
+    const val BLANK = "firebase_token_blank"
+    const val FETCH_FAILED = "firebase_token_fetch_failed"
+
+    // FCM's failures are IOExceptions whose message is a fixed code
+    // (SERVICE_NOT_AVAILABLE, AUTHENTICATION_FAILED, ...), often wrapped once
+    // more by getToken(); a message of this shape carries no user data.
+    private val ERROR_CODE = Regex("^[A-Z][A-Z0-9_]*$")
+
+    // A non-blank cached token is delivered without fetching (a blank one is
+    // dropped and a fresh one fetched). fetch is FirebaseMessaging's token
+    // task; getInstance() throws IllegalStateException when the app has no
+    // Firebase configuration (no google-services.json).
+    fun resolve(cached: String?, fetch: () -> Task<String>, deliver: (Outcome) -> Unit) {
+        cached?.takeIf { it.isNotBlank() }?.let {
+            deliver(Token(it))
+            return
+        }
+        val task = try {
+            fetch()
+        } catch (e: IllegalStateException) {
+            deliver(Error(UNAVAILABLE, e))
+            return
+        }
+        task.addOnCompleteListener { done ->
+            // A failed Task's result throws, so read it only on success.
+            deliver(
+                if (done.isSuccessful) fromResult(done.result)
+                else Error(reason(done.exception), done.exception)
+            )
+        }
+    }
+
+    fun fromResult(token: String?): Outcome =
+        if (token.isNullOrBlank()) Error(BLANK) else Token(token)
+
+    // The first error code in the cause chain, else the exception's class
+    // name (empty for an anonymous class), else FETCH_FAILED.
+    fun reason(exception: Throwable?): String {
+        generateSequence(exception) { it.cause }.take(8)
+            .mapNotNull { it.message }
+            .firstOrNull { ERROR_CODE.matches(it) }
+            ?.let { return it }
+        return exception?.javaClass?.simpleName?.takeIf { it.isNotEmpty() } ?: FETCH_FAILED
     }
 }
 
