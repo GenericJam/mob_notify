@@ -8,6 +8,7 @@ package com.google.android.gms.tasks
 abstract class Task<T> {
     abstract val isSuccessful: Boolean
     abstract val result: T
+    abstract val exception: Exception?
     abstract fun addOnCompleteListener(listener: OnCompleteListener<T>): Task<T>
 }
 
