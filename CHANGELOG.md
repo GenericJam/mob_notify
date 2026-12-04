@@ -8,6 +8,15 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [S
 
 ## [Unreleased]
 
+### Fixed
+
+- **Android: the banner for a push that arrives while the app is in the
+  foreground uses the app's notification icon and colour.** It reads the
+  `com.google.firebase.messaging.default_notification_icon` and
+  `default_notification_color` meta-data the app declares for FCM's own tray
+  notifications, so it matches a push shown in the background. Without that
+  meta-data it keeps the system info icon, as before.
+
 ## [0.3.0] - 2026-12-03
 
 ### Changed

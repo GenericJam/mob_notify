@@ -598,15 +598,32 @@ object MobNotifyFcm : Application.ActivityLifecycleCallbacks {
             @Suppress("DEPRECATION")
             Notification.Builder(ctx)
         }
-        val banner = builder
-            .setSmallIcon(android.R.drawable.ic_dialog_info)
+        val meta = appMetaData(ctx)
+        builder
+            .setSmallIcon(meta?.getInt(DEFAULT_ICON, 0)?.takeIf { it != 0 } ?: android.R.drawable.ic_dialog_info)
             .setContentTitle(notif.title ?: "")
             .setContentText(notif.body ?: "")
             .setContentIntent(contentPi)
             .setAutoCancel(true)
-            .build()
+        meta?.getInt(DEFAULT_COLOR, 0)?.takeIf { it != 0 }?.let { builder.setColor(ctx.getColor(it)) }
+        val banner = builder.build()
         nm.notify(code, banner)
     }
+
+    // The icon and colour the app declared for FCM's own tray notifications
+    // (application meta-data, as Firebase reads them), so a banner shown while
+    // the app is in the foreground looks like one shown in the background.
+    private const val DEFAULT_ICON = "com.google.firebase.messaging.default_notification_icon"
+    private const val DEFAULT_COLOR = "com.google.firebase.messaging.default_notification_color"
+
+    private fun appMetaData(ctx: Context): Bundle? =
+        try {
+            ctx.packageManager
+                .getApplicationInfo(ctx.packageName, android.content.pm.PackageManager.GET_META_DATA)
+                .metaData
+        } catch (_: android.content.pm.PackageManager.NameNotFoundException) {
+            null
+        }
 
     // mob_wake owns silent pushes (`mob_wake_id`) and wants the FCM token
     // too. Android hands FCM to one service, so this one forwards to mob_wake
