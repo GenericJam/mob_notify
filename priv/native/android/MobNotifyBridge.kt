@@ -137,8 +137,10 @@ object MobNotifyBridge : io.mob.plugin.MobActivityAware {
 
     // Registers the delivery target (the hub pid the host delivery paths key
     // on) and resolves the FCM token: a refresh that arrived while no screen
-    // was registered is drained first; otherwise fetch fresh. Exactly one of
-    // {:push_token, ...} / {:push_token_error, ...} follows (MobPushTokenOutcome).
+    // was registered is drained first; otherwise fetch fresh. MobPushTokenOutcome
+    // delivers one {:push_token, ...} or {:push_token_error, ...}; a fetch that
+    // mints a new token also fires MobFirebaseService.onNewToken, which can
+    // deliver another {:push_token, ...} (even after an error).
     @JvmStatic
     fun notify_register_push(pid: Long) {
         MobNotifyHub.notifyPid = pid
@@ -172,9 +174,11 @@ object MobPushTokenOutcome {
     const val BLANK = "firebase_token_blank"
     const val FETCH_FAILED = "firebase_token_fetch_failed"
 
-    // FCM's failures are IOExceptions whose message is a fixed code
-    // (SERVICE_NOT_AVAILABLE, AUTHENTICATION_FAILED, ...), often wrapped once
-    // more by getToken(); a message of this shape carries no user data.
+    // FCM's failures carry a fixed code (SERVICE_NOT_AVAILABLE,
+    // AUTHENTICATION_FAILED, ...) as an exception message, which carries no
+    // user data. firebase-messaging 24.x nests it three deep:
+    // IOException("FCM Registration failed!") -> ExecutionException(
+    // "java.io.IOException: CODE") -> IOException("CODE"), hence the cause walk.
     private val ERROR_CODE = Regex("^[A-Z][A-Z0-9_]*$")
 
     // A non-blank cached token is delivered without fetching (a blank one is

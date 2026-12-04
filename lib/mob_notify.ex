@@ -179,9 +179,11 @@ defmodule MobNotify do
       README's host requirements)
 
   On Android each `register_push/1` call delivers one token or one error,
-  and the reason is also logged (tag `MobNotify`) with the exception. iOS
-  sends no error message: a failed APNs registration is only logged by the
-  host AppDelegate's `didFailToRegisterForRemoteNotificationsWithError:`.
+  and the reason is also logged (tag `MobNotify`) with the exception. A fetch
+  that mints a new token also counts as a token refresh, which can deliver
+  `{:push_token, :android, token}` as well, even after an error. iOS sends no
+  error message: a failed APNs registration is only logged by the host
+  AppDelegate's `didFailToRegisterForRemoteNotificationsWithError:`.
 
   A screen that defines `handle_info/2` loses `Mob.Screen`'s default
   catch-all, so it must match `{:push_token_error, _, _}` (or keep a

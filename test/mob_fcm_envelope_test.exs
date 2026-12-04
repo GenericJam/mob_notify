@@ -313,13 +313,27 @@ defmodule MobNotify.FcmEnvelopeTest do
             cached: nil,
             fetch:
               fetch_failed(%{kind: "runtime", message: nil, cause: io("TOO_MANY_REGISTRATIONS")})
+          },
+          # firebase-messaging 24.x: IOException -> ExecutionException (runtime
+          # stands in) -> IOException("CODE"); the middle message is no code.
+          %{
+            cached: nil,
+            fetch:
+              fetch_failed(
+                io("FCM Registration failed!", %{
+                  kind: "runtime",
+                  message: "java.io.IOException: MISSING_INSTANCEID_SERVICE",
+                  cause: io("MISSING_INSTANCEID_SERVICE")
+                })
+              )
           }
         ])
 
       assert Enum.map(results, & &1.messages) == [
                [{:push_token_error, :android, "SERVICE_NOT_AVAILABLE"}],
                [{:push_token_error, :android, "AUTHENTICATION_FAILED"}],
-               [{:push_token_error, :android, "TOO_MANY_REGISTRATIONS"}]
+               [{:push_token_error, :android, "TOO_MANY_REGISTRATIONS"}],
+               [{:push_token_error, :android, "MISSING_INSTANCEID_SERVICE"}]
              ]
 
       assert Enum.all?(results, & &1.logs_cause)
