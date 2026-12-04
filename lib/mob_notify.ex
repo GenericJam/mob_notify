@@ -42,7 +42,9 @@ defmodule MobNotify do
     requested via core's `Mob.Permissions.request/2`),
     calls `registerForRemoteNotifications` (iOS) / FCM token registration
     (Android), and hands the resulting token to your code as
-    `{:push_token, platform, token}`. `mob_push` runs on your server,
+    `{:push_token, platform, token}` (on Android, a failed registration
+    arrives as `{:push_token_error, :android, reason}` instead; see
+    `register_push/1`). `mob_push` runs on your server,
     takes that token plus a payload map, and sends it via APNs HTTP/2
     or FCM v1. The wire contract between the two is pinned by shared
     fixtures in `test/fixtures/push_contract.exs`, vendored identically
@@ -81,8 +83,16 @@ defmodule MobNotify do
 
       def handle_info({:push_token, :ios,     token}, socket), do: ...
       def handle_info({:push_token, :android, token}, socket), do: ...
+      # Android only: FCM gave no token (reasons: see register_push/1)
+      def handle_info({:push_token_error, :android, reason}, socket), do: ...
 
       def handle_info({:notification, %{presentation: :tap, title: t, body: b, data: d, source: :push}}, socket), do: ...
+
+      # Defining handle_info/2 replaces Mob.Screen's default catch-all, so keep one
+      def handle_info(_message, socket), do: {:noreply, socket}
+
+  `{:push_token_error, ...}` stays on the device: `test/fixtures/push_contract.exs`
+  pins only the token shapes your server receives.
 
   `mob_push` is deliberately a SEPARATE package — it runs on your server (APNs
   HTTP/2 + FCM v1) with zero device/NIF code. The wire contract between the two
@@ -153,6 +163,31 @@ defmodule MobNotify do
 
   Send this token to your server and use the `mob_push` library to send
   notifications to it.
+
+  On Android, when FCM can't provide a token, the calling process gets
+  `{:push_token_error, :android, reason}` instead, `reason` a binary:
+
+    - an FCM error code, when the failure carries one: `"SERVICE_NOT_AVAILABLE"`
+      (no network, or Google Play services unreachable; retry later),
+      `"AUTHENTICATION_FAILED"`, `"MISSING_INSTANCEID_SERVICE"` (no Google Play
+      services on the device), `"TOO_MANY_REGISTRATIONS"`, ...
+    - otherwise the failure's exception class name, e.g. `"IOException"`, or
+      `"firebase_token_fetch_failed"` when there is none
+    - `"firebase_token_blank"` — FCM succeeded but returned no token
+    - `"firebase_unavailable"` — Firebase isn't configured in the app (no
+      `google-services` Gradle plugin / `google-services.json`; see the
+      README's host requirements)
+
+  On Android each `register_push/1` call delivers one token or one error,
+  and the reason is also logged (tag `MobNotify`) with the exception. A fetch
+  that mints a new token also counts as a token refresh, which can deliver
+  `{:push_token, :android, token}` as well, even after an error. iOS sends no
+  error message: a failed APNs registration is only logged by the host
+  AppDelegate's `didFailToRegisterForRemoteNotificationsWithError:`.
+
+  A screen that defines `handle_info/2` loses `Mob.Screen`'s default
+  catch-all, so it must match `{:push_token_error, _, _}` (or keep a
+  catch-all clause) or it crashes when registration fails on Android.
   """
   @spec register_push(Mob.Socket.t()) :: Mob.Socket.t()
   def register_push(socket) do

@@ -162,6 +162,50 @@ defmodule MobNotifyTest do
     end
   end
 
+  describe "android push-token registration delivery" do
+    # Which message register_push delivers (token or error reason) is tested on
+    # the host JVM in test/mob_fcm_envelope_test.exs. JNI is not, so pin the
+    # plugin-owned Kotlin/Zig seam the native host build links.
+    setup do
+      {:ok, manifest} = Manifest.load(@plugin_dir)
+
+      %{
+        kotlin: File.read!(Path.join(@plugin_dir, manifest.android.bridge_kt)),
+        zig: File.read!(Path.join(@plugin_dir, "priv/native/jni/mob_notify_nif.zig"))
+      }
+    end
+
+    test "the error extern is the plugin's own zig thunk, not a host-package class",
+         %{kotlin: kotlin, zig: zig} do
+      assert kotlin =~
+               "@JvmStatic external fun nativeDeliverNotifyPushTokenError(pid: Long, reason: String)"
+
+      assert zig =~
+               "export fn Java_io_mob_notify_MobNotifyBridge_nativeDeliverNotifyPushTokenError("
+
+      refute kotlin =~ "com.example."
+      refute kotlin =~ "MobBridge.nativeDeliverAtom3"
+    end
+
+    test "the JNI error thunk sends the exact three-element BEAM message", %{zig: zig} do
+      assert [thunk] =
+               Regex.run(
+                 ~r/export fn Java_io_mob_notify_MobNotifyBridge_nativeDeliverNotifyPushTokenError\([\s\S]*?\n\}/,
+                 zig
+               )
+
+      assert thunk =~ ~s|erts.atom(env, "push_token_error")|
+      assert thunk =~ ~s|erts.atom(env, "android")|
+      assert thunk =~ "erts.enif_make_binary(env, &reason_bin)"
+      assert thunk =~ "erts.enif_send(null, &pid, env, msg)"
+
+      assert Regex.match?(
+               ~r/push_token_error[\s\S]*android[\s\S]*enif_make_binary/,
+               thunk
+             )
+    end
+  end
+
   describe "NIF stub agreement" do
     # Guards the .erl stub / manifest, not app code — VacuousTest can't see that.
     # credo:disable-for-next-line Jump.CredoChecks.VacuousTest
